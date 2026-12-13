@@ -12,8 +12,8 @@
  * header git chip: it reads `git status`/`git log` and can run `git pull` /
  * `git push`. Those need a real `git` process, which the Client cannot spawn,
  * so the route runs git through `ctx.subprocess` for the current repository.
- * It is guarded by the connection trust fence and only accepts absolute
- * directories that actually contain a `.git` entry.
+ * It is registered with `auth: 'required'` and restricted to the owner
+ * principal, and only accepts absolute directories that contain a `.git` entry.
  *
  * Permission changes are user-only authority actions, so this bundle
  * deliberately exposes no agent tool for them.
@@ -201,16 +201,26 @@ async function readStatus(subprocess, repoPath, doFetch) {
 }
 
 function createGitHandler({ getSubprocess, getConnection }) {
-  return async function gitRoute(req, res) {
+  return async function gitRoute(req, res, peer) {
     try {
-    const connection = typeof getConnection === 'function' ? getConnection() : undefined;
-    if (connection && typeof connection.requestRejection === 'function') {
-      let rejection;
-      try { rejection = connection.requestRejection(req); } catch { rejection = undefined; }
-      if (rejection !== undefined) {
-        res.statusCode = rejection;
-        res.end();
+    // Owner-only. On current Hosts the route is registered `auth: 'required'`
+    // and the admitted peer arrives as the third argument; on older Hosts that
+    // pass no peer, fall back to the connection trust fence.
+    if (peer !== undefined) {
+      if (peer?.principal?.kind !== 'owner') {
+        jsonResponse(res, 403, { error: 'forbidden' });
         return;
+      }
+    } else {
+      const connection = typeof getConnection === 'function' ? getConnection() : undefined;
+      if (connection && typeof connection.requestRejection === 'function') {
+        let rejection;
+        try { rejection = connection.requestRejection(req); } catch { rejection = undefined; }
+        if (rejection !== undefined) {
+          res.statusCode = rejection;
+          res.end();
+          return;
+        }
       }
     }
     const subprocess = typeof getSubprocess === 'function' ? getSubprocess() : undefined;
@@ -308,7 +318,7 @@ export function apply(ctx) {
       getSubprocess: () => svc.subprocess ?? safeGet('subprocess'),
       getConnection: () => svc.connection ?? safeGet('connection')
     });
-    svc.effect(() => webServer.register({ kind: 'exact', path: GIT_ROUTE, handler }), 'shortcut-ext: git route');
+    svc.effect(() => webServer.register({ kind: 'exact', path: GIT_ROUTE, auth: 'required', handler }), 'shortcut-ext: git route');
   };
   // Wait for webServer, subprocess and connection to be mounted; the bundle row
   // can activate before they exist. connection supplies the trust/auth fence.
